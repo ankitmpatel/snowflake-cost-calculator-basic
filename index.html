@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Snowflake Cost Calculator — Smart</title>
+
+<!-- LZString for URL-compression -->
+<script src="https://cdn.jsdelivr.net/npm/lz-string@1.5.0/libs/lz-string.min.js"></script>
+
+<style>
+    body { font-family: Arial, sans-serif; padding: 24px; background: #f5f7fb; color: #1b1f23; }
+    .container{max-width:1200px;margin:0 auto;}
+    .box {
+        background: #fff; padding: 18px; margin-bottom: 18px;
+        border-radius: 10px; box-shadow: 0 6px 18px rgba(11,22,40,0.06);
+        max-width: 980px;
+    }
+    label { font-weight: 600; display: block; margin-top: 12px; font-size: 14px; }
+    input[type="number"], input[type="text"], select {
+        padding: 10px; width: 100%; margin-top: 6px;
+        border-radius: 8px; border: 1px solid #d7dbe0; box-sizing: border-box;
+        font-size: 14px;
+    }
+    input[type="checkbox"] { transform: scale(1.1); margin-right: 8px; }
+    button {
+        padding: 10px 16px; border: none; border-radius: 8px;
+        background: #2563eb; color: #fff; cursor: pointer; font-weight: 600;
+    }
+    button.secondary { background: #e6eefc; color: #0b57d0; border: 1px solid #d0e0ff; }
+    button.delete-btn {
+        background: #ef4444; color: #fff; padding: 6px 10px; border-radius: 6px; cursor: pointer; border: none;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+    table td, table th { padding: 10px; border-bottom: 1px solid #eef2f7; text-align: left; vertical-align: middle; }
+    .summary-table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    .summary-table th { background: #fbfdff; padding: 12px; text-align: left; border-bottom: 2px solid #e6eefc; font-size: 15px; }
+    .summary-table td { padding: 10px; border-bottom: 1px solid #f1f5f9; }
+    .grand-total { background: #fff7ed; font-weight: 700; font-size: 18px; }
+    .muted { color: #6b7280; font-size: 13px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .warehouse-controls { display:flex; gap:8px; align-items:center; }
+    .small { width: 110px; }
+    .tiny { width: 80px; }
+    .right { text-align: right; }
+    .mono { font-family: "Courier New", monospace; }
+</style>
+</head>
+<body class="container">
+
+<h2>Snowflake Cost Calculator</h2>
+
+<div class="box">
+    <div class="grid">
+        <div>
+            <label>Total Storage (TB)</label>
+            <input type="number" id="storageTB" min="0" step="0.01" placeholder="e.g. 5" value="5">
+        </div>
+        <div>
+            <label>Storage rate ($ / TB / month)</label>
+            <input type="number" id="storageRate" min="0" step="0.01" placeholder="$ per TB/month" value="23">
+        </div>
+
+        <div>
+            <label>Execution time per query (seconds)</label>
+            <input type="number" id="perQuerySeconds" min="0" step="0.01" placeholder="seconds per query" value="2">
+        </div>
+
+        <div>
+            <label>Total queries (per day)</label>
+            <input type="number" id="totalQueries" min="0" step="1" placeholder="queries per day" value="100000">
+        </div>
+
+        <div>
+            <label>Days in month</label>
+            <input type="number" id="daysInMonth" min="1" step="1" value="30">
+        </div>
+
+        <div>
+            <label>Account credit price ($ / credit)</label>
+            <select id="accountType">
+                <option value="2">Standard — $2 / credit</option>
+                <option value="3">Enterprise — $3 / credit</option>
+                <option value="4">Business Critical — $4 / credit</option>
+            </select>
+        </div>
+    </div>
+
+    <label style="margin-top:14px;">Billing options</label>
+    <div style="display:flex; gap:16px; align-items:center; margin-top:6px;">
+        <label class="muted"><input type="checkbox" id="applyMinBilling" checked> Apply 60s/day min billing per warehouse (recommended)</label>
+        <label class="muted"><input type="checkbox" id="autoEqualLoad" checked> Auto-equalize load % across warehouses</label>
+    </div>
+</div>
+
+<!-- Warehouse section -->
+<div class="box">
+    <h3>Warehouses</h3>
+
+    <table id="warehouseTable">
+        <thead>
+            <tr>
+                <th style="width:28%;">Warehouse Size</th>
+                <th style="width:12%;">Credits/hr</th>
+                <th style="width:18%;">Load % (of queries per day)</th>
+                <th style="width:18%;">Daily billed seconds (est.)</th>
+                <th style="width:12%;">Active</th>
+                <th style="width:12%;">Actions</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+
+    <div style="margin-top:12px;">
+        <button onclick="addWarehouse()">+ Add Warehouse</button>
+        <button class="secondary" onclick="addDefaultWarehouses()" style="margin-left:8px;">Add default S/M/L</button>
+    </div>
+</div>
+
+<div class="box" style="display:flex; gap:12px; align-items:center;">
+    <button onclick="calculate()">Calculate Monthly Cost</button>
+
+    <!-- NEW BUTTON -->
+    <button class="secondary" onclick="copyShareableUrl()">Copy Shareable URL</button>
+
+    <button class="secondary" onclick="resetSummary()">Reset Summary</button>
+    
+    <div class="muted" style="margin-left:auto;">Tip: set load % to control how queries are routed across warehouses</div>
+</div>
+
+<!-- Summary -->
+<div id="summary" class="box" style="display:none;">
+    <h3>Summary (Monthly)</h3>
+
+    <table class="summary-table">
+        <tr><th colspan="2">Usage</th></tr>
+        <tr><td>Monthly queries</td><td id="s_monthly_queries" class="mono"></td></tr>
+        <tr><td>Total compute seconds (monthly) — raw</td><td id="s_total_seconds" class="mono"></td></tr>
+
+        <tr><th colspan="2">Storage Summary</th></tr>
+        <tr><td>Total Storage (TB)</td> <td id="s_storage" class="mono"></td></tr>
+        <tr><td>Storage rate ($ / TB / month)</td> <td id="s_storage_rate" class="mono"></td></tr>
+        <tr><td>Total Storage Cost (monthly $)</td> <td id="s_storage_cost" class="mono"></td></tr>
+
+        <tr><th colspan="2">Compute Summary</th></tr>
+        <tr><td>Total Compute Credits (monthly)</td> <td id="s_compute" class="mono"></td></tr>
+        <tr><td>Total Compute Cost (monthly $)</td> <td id="s_compute_cost" class="mono"></td></tr>
+    </table>
+
+    <h4 style="margin-top:16px;">Per-warehouse breakdown</h4>
+    <table id="warehouseSummary" style="margin-top:8px;">
+        <thead>
+            <tr>
+                <th>Warehouse</th>
+                <th class="right">Credits/hr</th>
+                <th class="right">Load % (day)</th>
+                <th class="right">Seconds/day (assigned)</th>
+                <th class="right">Billed sec/day</th>
+                <th class="right">Billed sec/month</th>
+                <th class="right">Credits (month)</th>
+                <th class="right">Cost (month $)</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+
+    <table class="summary-table" style="margin-top:12px;">
+        <tr class="grand-total"><td>Grand Total (monthly $)</td><td id="s_total" class="mono"></td></tr>
+    </table>
+
+    <div class="muted" style="margin-top:10px;">
+        Assumptions: Total Queries = queries per day; monthly = days in month × daily. Credits/hr values come from warehouse size mapping.
+        60s/day minimum billing per warehouse is optional and applied per day if the warehouse is active.
+    </div>
+</div>
+
+<script>
+/* ---------- Configuration / Defaults ---------- */
+const defaultDaysInMonth = 30;
+const sizeOptions = [
+    { label: "X-Small", credits: 1 },
+    { label: "Small", credits: 2 },
+    { label: "Medium", credits: 4 },
+    { label: "Large", credits: 8 },
+    { label: "X-Large", credits: 16 },
+    { label: "2X-Large", credits: 32 },
+    { label: "3X-Large", credits: 64 }
+];
+
+function addWarehouse(sizeIndex = 1, loadPercent = 0, active = true) {
+    const tbody = document.getElementById("warehouseTable").querySelector("tbody");
+    const row = document.createElement("tr");
+
+    const selectHTML = document.createElement("select");
+    sizeOptions.forEach((s, idx) => {
+        const opt = document.createElement("option");
+        opt.value = s.credits;
+        opt.text = `${s.label} (${s.credits})`;
+        if (idx === sizeIndex) opt.selected = true;
+        selectHTML.appendChild(opt);
+    });
+    selectHTML.onchange = onWarehouseSizeChange;
+
+    const creditsCell = document.createElement("td");
+    creditsCell.className = "right mono";
+    creditsCell.textContent = selectHTML.value;
+
+    const loadInput = document.createElement("input");
+    loadInput.type = "number";
+    loadInput.min = 0;
+    loadInput.max = 100;
+    loadInput.step = 0.1;
+    loadInput.value = loadPercent;
+    loadInput.className = "tiny";
+    loadInput.style.padding = "6px";
+    loadInput.style.width = "90px";
+    loadInput.oninput = onLoadChange;
+
+    const billedSecCell = document.createElement("td");
+    billedSecCell.className = "right muted mono";
+    billedSecCell.textContent = "-";
+
+    const activeCell = document.createElement("td");
+    const activeCheckbox = document.createElement("input");
+    activeCheckbox.type = "checkbox";
+    activeCheckbox.checked = active;
+    activeCell.className = "right";
+    activeCell.appendChild(activeCheckbox);
+
+    const actionCell = document.createElement("td");
+    const delBtn = document.createElement("button");
+    delBtn.className = "delete-btn";
+    delBtn.textContent = "Delete";
+    delBtn.onclick = () => row.remove();
+    actionCell.appendChild(delBtn);
+
+    const sizeCell = document.createElement("td");
+    sizeCell.appendChild(selectHTML);
+
+    row.appendChild(sizeCell);
+    row.appendChild(creditsCell);
+    const loadCell = document.createElement("td");
+    loadCell.appendChild(loadInput);
+    row.appendChild(loadCell);
+    row.appendChild(billedSecCell);
+    row.appendChild(activeCell);
+    row.appendChild(actionCell);
+
+    tbody.appendChild(row);
+
+    creditsCell.textContent = selectHTML.value;
+
+    // only equalize if autoEqualLoad is enabled (normal behavior)
+    maybeEqualizeLoads();
+}
+
+function onWarehouseSizeChange(e){
+    const select = e.target;
+    const creditsCell = select.parentNode.nextSibling;
+    creditsCell.textContent = select.value;
+}
+
+function onLoadChange(){
+    const autoEqual = document.getElementById("autoEqualLoad").checked;
+    if (autoEqual) maybeEqualizeLoads();
+}
+
+function addDefaultWarehouses(){
+    addWarehouse(1, 0, true);
+    addWarehouse(2, 0, true);
+    addWarehouse(3, 0, true);
+    maybeEqualizeLoads();
+}
+
+function maybeEqualizeLoads(){
+    const autoEqual = document.getElementById("autoEqualLoad").checked;
+    const rows = Array.from(document.querySelector("#warehouseTable tbody").rows);
+    if (!autoEqual || rows.length === 0) return;
+
+    const activeRows = rows.filter(r => r.querySelector("input[type='checkbox']").checked);
+    const equal = activeRows.length ? (100 / activeRows.length) : 0;
+
+    activeRows.forEach(r => {
+        const loadInput = r.cells[2].querySelector("input");
+        loadInput.value = parseFloat(equal.toFixed(2));
+    });
+}
+
+/* ---------- Sharable URL Logic (fixed restore for multiple warehouses) ---------- */
+
+function buildStateObject() {
+    const state = {
+        storageTB: document.getElementById("storageTB").value,
+        storageRate: document.getElementById("storageRate").value,
+        perQuerySeconds: document.getElementById("perQuerySeconds").value,
+        totalQueries: document.getElementById("totalQueries").value,
+        daysInMonth: document.getElementById("daysInMonth").value,
+        accountType: document.getElementById("accountType").value,
+        applyMinBilling: document.getElementById("applyMinBilling").checked,
+        autoEqualLoad: document.getElementById("autoEqualLoad").checked,
+        warehouses: []
+    };
+
+    const rows = document.querySelectorAll("#warehouseTable tbody tr");
+    rows.forEach(r => {
+        state.warehouses.push({
+            sizeCredits: r.cells[0].querySelector("select").value,
+            load: r.cells[2].querySelector("input").value,
+            active: r.cells[4].querySelector("input").checked
+        });
+    });
+
+    return state;
+}
+
+function copyShareableUrl() {
+    const state = buildStateObject();
+    const json = JSON.stringify(state);
+    const compressed = LZString.compressToEncodedURIComponent(json);
+    const url = `${location.origin}${location.pathname}?state=${compressed}`;
+    navigator.clipboard.writeText(url);
+    alert("Shareable URL copied!");
+}
+
+function restoreFromState(state) {
+    // set simple fields
+    document.getElementById("storageTB").value = state.storageTB;
+    document.getElementById("storageRate").value = state.storageRate;
+    document.getElementById("perQuerySeconds").value = state.perQuerySeconds;
+    document.getElementById("totalQueries").value = state.totalQueries;
+    document.getElementById("daysInMonth").value = state.daysInMonth;
+    document.getElementById("accountType").value = state.accountType;
+    document.getElementById("applyMinBilling").checked = state.applyMinBilling;
+
+    // Temporarily disable auto-equalize while we rebuild rows so saved per-row loads are preserved
+    const savedAutoEqual = !!state.autoEqualLoad;
+    document.getElementById("autoEqualLoad").checked = false;
+
+    const tbody = document.querySelector("#warehouseTable tbody");
+    tbody.innerHTML = "";
+
+    // recreate warehouses exactly as saved
+    state.warehouses.forEach(w => {
+        addWarehouse(); // add a row (this will NOT equalize because we turned autoEqual off)
+        const last = tbody.lastElementChild;
+
+        // set select value and also update credits cell explicitly
+        const select = last.cells[0].querySelector("select");
+        select.value = w.sizeCredits;
+        last.cells[1].textContent = select.value;
+
+        // set load and active
+        last.cells[2].querySelector("input").value = w.load;
+        last.cells[4].querySelector("input").checked = !!w.active;
+    });
+
+    // restore auto-equal setting and only re-equalize if saved state wanted it
+    document.getElementById("autoEqualLoad").checked = savedAutoEqual;
+    if (savedAutoEqual) {
+        // re-equalize across all active warehouses
+        maybeEqualizeLoads();
+    }
+
+    // finally calculate to refresh summary
+    calculate();
+}
+
+(function(){
+    const params = new URLSearchParams(location.search);
+    if (params.has("state")) {
+        const compressed = params.get("state");
+        const json = LZString.decompressFromEncodedURIComponent(compressed);
+        if (json) {
+            try {
+                const state = JSON.parse(json);
+                restoreFromState(state);
+            } catch (e) {
+                console.warn("Failed to parse state from url", e);
+            }
+        }
+    }
+})();
+
+/* ---------- Cost Calculation (unchanged) ---------- */
+
+function calculate() {
+    const storageTB = parseFloat(document.getElementById("storageTB").value || 0);
+    const storageRate = parseFloat(document.getElementById("storageRate").value || 0);
+    const perQuerySeconds = parseFloat(document.getElementById("perQuerySeconds").value || 0);
+    const totalQueriesPerDay = parseFloat(document.getElementById("totalQueries").value || 0);
+    const days = parseInt(document.getElementById("daysInMonth").value || defaultDaysInMonth, 10);
+    const creditPrice = parseFloat(document.getElementById("accountType").value || 0);
+    const applyMinBilling = document.getElementById("applyMinBilling").checked;
+
+    const rows = Array.from(document.querySelector("#warehouseTable tbody").rows);
+    if (rows.length === 0) {
+        alert("Please add at least one warehouse.");
+        return;
+    }
+
+    const monthlyQueries = totalQueriesPerDay * days;
+    const totalSecondsMonthlyRaw = perQuerySeconds * monthlyQueries;
+
+    const warehouseDetails = [];
+    let totalComputeCredits = 0;
+    let totalComputeCost = 0;
+
+    if (document.getElementById("autoEqualLoad").checked) 
+        maybeEqualizeLoads();
+
+    rows.forEach(r => {
+        const creditsPerHour = parseFloat(r.cells[0].querySelector("select").value || 0);
+        const loadPercent = parseFloat(r.cells[2].querySelector("input").value || 0);
+        const active = r.cells[4].querySelector("input").checked;
+
+        const assignedSecondsPerDay = active ? (perQuerySeconds * totalQueriesPerDay * (loadPercent / 100)) : 0;
+        const assignedSecondsMonthly = assignedSecondsPerDay * days;
+
+        let billedSecondsPerDay = assignedSecondsPerDay;
+        if (applyMinBilling && active && assignedSecondsPerDay > 0 && assignedSecondsPerDay < 60) {
+            billedSecondsPerDay = 60;
+        }
+        const billedSecondsMonthly = billedSecondsPerDay * days;
+
+        const creditsPerSecond = creditsPerHour / 3600;
+        const creditsForThisWarehouse = billedSecondsMonthly * creditsPerSecond;
+        const costForThisWarehouse = creditsForThisWarehouse * creditPrice;
+
+        warehouseDetails.push({
+            name: r.cells[0].querySelector("select").options[r.cells[0].querySelector("select").selectedIndex].text,
+            creditsPerHour,
+            loadPercent,
+            assignedSecondsPerDay,
+            billedSecondsPerDay,
+            billedSecondsMonthly,
+            creditsForThisWarehouse,
+            costForThisWarehouse
+        });
+
+        totalComputeCredits += creditsForThisWarehouse;
+        totalComputeCost += costForThisWarehouse;
+
+        r.cells[3].textContent = `${Math.round(assignedSecondsPerDay)}s/day`;
+    });
+
+    const storageCost = storageTB * storageRate;
+    const grandTotal = storageCost + totalComputeCost;
+
+    document.getElementById("s_monthly_queries").textContent = monthlyQueries.toLocaleString() + " queries";
+    document.getElementById("s_total_seconds").textContent = Math.round(totalSecondsMonthlyRaw).toLocaleString() + " s";
+
+    document.getElementById("s_storage").textContent = storageTB.toFixed(2) + " TB";
+    document.getElementById("s_storage_rate").textContent = "$ " + storageRate.toFixed(2) + " / TB / month";
+    document.getElementById("s_storage_cost").textContent = "$ " + storageCost.toFixed(2);
+
+    document.getElementById("s_compute").textContent = totalComputeCredits.toFixed(3) + " credits";
+    document.getElementById("s_compute_cost").textContent = "$ " + totalComputeCost.toFixed(2);
+
+    const wtbody = document.getElementById("warehouseSummary").querySelector("tbody");
+    wtbody.innerHTML = "";
+    warehouseDetails.forEach(w => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+            <td>${w.name}</td>
+            <td class="right">${w.creditsPerHour.toFixed(2)}</td>
+            <td class="right">${w.loadPercent.toFixed(2)}%</td>
+            <td class="right mono">${Math.round(w.assignedSecondsPerDay)} s</td>
+            <td class="right mono">${Math.round(w.billedSecondsPerDay)} s</td>
+            <td class="right mono">${Math.round(w.billedSecondsMonthly).toLocaleString()} s</td>
+            <td class="right mono">${w.creditsForThisWarehouse.toFixed(3)}</td>
+            <td class="right mono">$ ${w.costForThisWarehouse.toFixed(2)}</td>
+        `;
+        wtbody.appendChild(tr);
+    });
+
+    document.getElementById("s_total").textContent = "$ " + grandTotal.toFixed(2);
+    document.getElementById("summary").style.display = "block";
+}
+
+function resetSummary(){
+    document.getElementById("summary").style.display = "none";
+}
+
+/* Initialize with one default warehouse */
+(function init(){
+    const params = new URLSearchParams(location.search);
+    if (params.has("state")==false) {
+        addWarehouse(0, 100, true);
+    }
+    maybeEqualizeLoads();
+})();
+</script>
+
+</body>
+</html>
